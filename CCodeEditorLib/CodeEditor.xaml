@@ -47,7 +47,7 @@
             </Grid>
 
             <RichTextBox Grid.Column="1" Background="Transparent" Foreground="LightGray" FontSize="13" BorderThickness="0" AcceptsTab="True"
-                     AcceptsReturn="True" Name="tbxCode" TextChanged="tbxCode_TextChanged" PreviewKeyDown="tbxCode_PreviewKeyDown" SizeChanged="TbxCode_SizeChanged"
+                     AcceptsReturn="True" Name="tbxCode" TextChanged="tbxCode_TextChanged" PreviewKeyDown="tbxCode_PreviewKeyDown" PreviewTextInput="TbxCode_PreviewTextInput" SizeChanged="TbxCode_SizeChanged"
                      VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Auto" IsUndoEnabled="False" SelectionChanged="TbxCode_SelectionChanged" PreviewMouseDown="TbxCode_PreviewMouseDown"
                          ScrollViewer.ScrollChanged="TbxCode_ScrollChanged" PreviewMouseLeftButtonUp="TbxCode_PreviewMouseLeftButtonUp" PreviewMouseDoubleClick="tbxCode_PreviewMouseDoubleClick" FontFamily="{StaticResource Consolas}">
                 <RichTextBox.Resources>
@@ -116,7 +116,7 @@
                 <ListBox Background="#222" BorderThickness="1" BorderBrush="#111" Name="lstKeyword" HorizontalContentAlignment="Stretch" SelectionChanged="LstKeyword_SelectionChanged">
                     <ListBox.ItemTemplate>
                         <DataTemplate>
-                            <Grid Background="#222" Name="griKeyItem" MouseDown="GriKeyItem_MouseDown">
+                            <Grid Background="#222" Name="griKeyItem" MouseUp="GriKeyItem_MouseUp">
                                 <Grid.ColumnDefinitions>
                                     <ColumnDefinition Width="20"/>
                                     <ColumnDefinition Width="5"/>
@@ -134,6 +134,10 @@
 
         <Border Grid.Row="2" Background="#222" BorderThickness="0,1,0,0" BorderBrush="#333">
             <Grid MinHeight="30">
+                <Grid.RowDefinitions>
+                    <RowDefinition Height="auto" MaxHeight="200"/>
+                    <RowDefinition Height="30"/>
+                </Grid.RowDefinitions>
                 <Grid.ColumnDefinitions>
                     <ColumnDefinition Width="10"/>
                     <ColumnDefinition Width="80"/>
@@ -144,16 +148,20 @@
                     <ColumnDefinition Width="30"/>
                 </Grid.ColumnDefinitions>
 
-                <TextBlock Grid.Column="1" VerticalAlignment="Center" Foreground="#999" Text="Lines : 1" Name="tbkLineCount"/>
-                <TextBlock Grid.Column="2" VerticalAlignment="Center" Foreground="#999" Text="Errors : 0" Name="tbkErrorCount"/>
-                <TextBlock Grid.Column="3" VerticalAlignment="Center" Foreground="#999" Text="Warnings : 0" Name="tbkWarningCount"/>
+                <Border Grid.Row="1" Grid.ColumnSpan="10" Background="#1c1c1c"/>
+
+                <TextBlock Grid.Row="1" Grid.Column="1" VerticalAlignment="Center" Foreground="#ccc" Text="Lines : 1" Name="tbkLineCount"/>
+                <TextBlock Grid.Row="1" Grid.Column="2" VerticalAlignment="Center" Foreground="IndianRed" Text="Errors : 0" Name="tbkErrorCount"/>
+                <TextBlock Grid.Row="1" Grid.Column="3" VerticalAlignment="Center" Foreground="#bb7733" Text="Warnings : 0" Name="tbkWarningCount"/>
+
+                <TextBlock Grid.Row="1" Grid.Column="5" VerticalAlignment="Center" Foreground="#555" Margin="5,0" FontSize="12" FontWeight="Bold" Text="CodeArt Code Editor Version 4.0"/>
+                <Button Grid.Row="1" Grid.Column="6" Width="20" Height="20" Content="_" VerticalAlignment="Top" Margin="5" Background="Transparent" Name="btnClearError" Click="BtnClearError_Click"/>
+
+                <Border Grid.ColumnSpan="10" BorderThickness="0,2,0,0" BorderBrush="#1c1c1c"/>
                 
-                <TextBox Grid.Column="4" Foreground="IndianRed" Margin="2" Width="auto" Height="auto" VerticalAlignment="Stretch" HorizontalAlignment="Stretch" Name="tbkError" IsReadOnly="True" 
+                <TextBox Grid.Row="0" Grid.ColumnSpan="10" Foreground="IndianRed" Margin="2" Width="auto" Height="auto" VerticalAlignment="Stretch" HorizontalAlignment="Stretch" Name="tbkError" IsReadOnly="True" 
                          BorderThickness="0" BorderBrush="Transparent" Background="Transparent" 
                          HorizontalScrollBarVisibility="Disabled" VerticalScrollBarVisibility="Auto" TextWrapping="WrapWithOverflow"/>
-
-                <TextBlock Grid.Column="5" VerticalAlignment="Center" Foreground="#555" Margin="5,0" FontSize="12" FontWeight="Bold" Text="CodeArt Code Editor Version 3.55"/>
-                <Button Grid.Column="6" Width="20" Height="20" Content="_" VerticalAlignment="Top" Margin="5" Background="Transparent" Name="btnClearError" Click="BtnClearError_Click"/>
             </Grid>
         </Border>
 

@@ -247,8 +247,16 @@ namespace CCodeEditorLib.Source
         {
             TextPointer caretPos = rtb.CaretPosition;
             TextPointer start = caretPos.GetLineStartPosition(0);
+
+            if (start == null)
+                return;
+
+            // InsertLineBreak یک LineBreak (معادل \r\n) قبل از start اضافه می‌کند.
             start.InsertLineBreak();
-            rtb.CaretPosition = start.GetPositionAtOffset(-2, LogicalDirection.Forward);
+
+            // start حالا بعد از LineBreak جدید است (یعنی ابتدای خط خالی).
+            // caret را دقیقاً روی start بگذار، نه -2 که به \r\n وابسته است.
+            rtb.CaretPosition = start;
         }
 
         private static int CheckText(string s1, string s2, ref int idx1, ref int idx2)

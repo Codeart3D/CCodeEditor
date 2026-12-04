@@ -1,43 +1,7 @@
-# CCodeEditor
-CODEART Game Engine Code Editor
+# CCodeEditor - Enter indentation update
 
-✨ Key Features
+This package is based on the supplied CCodeEditor project and keeps its custom RichTextBox-based editor and .NET Framework 4.5 target.
 
-🧠 Language Support Edit and format code in:
-C, C++, C#, HLSL, GLSL, CODA
-XML, XAML scripting and formatting
+The main change in this update is Visual Studio-style indentation on Enter. See `ENTER_CARET_FIX.md` for behavior and test cases.
 
-🔍 Smart Editing Tools
-
-Find & Replace with precision  
-Multi-line column selection and editing  
-Auto-formatting for C-family syntax  
-Syntax highlighting for keywords, comments, and more
-
-🎨 UI & UX Enhancements
-
-Dark theme for comfortable coding  
-Suggestion list with nearest word prediction  
-Comment/Uncomment shortcuts  
-Undo, Redo, Copy, Cut, Paste—all the essentials
-
-📁 File Handling
-
-Save and load files in .cpp, .cs, .hpp, .h, and other text formats
-
-⚡ Productivity Boosters
-
-Code formatting tools  
-Keyword-based suggestions  
-Seamless navigation and editing
-
-🛠️ Ideal For
-
-Game developers working with shaders (HLSL/GLSL)  
-System programmers and embedded developers  
-Anyone who loves the C-family syntax and wants a fast, focused editor
-
-This project developed for CODEART Engine CODA programming language
-
-![Screenshot](CA3DCodeEditor.png)
-![Screenshot](CA3DXMLEditor.png)
+The existing full-document syntax-highlighting and formatting architecture is otherwise retained; this update does not claim to solve all performance issues.

@@ -93,6 +93,7 @@ namespace CCodeEditorLib
 
         private Stack<UndoRedoCode> UndoStack = new Stack<UndoRedoCode>();
         private Stack<UndoRedoCode> RedoStack = new Stack<UndoRedoCode>();
+        private const int MAX_UNDO_SNAPSHOTS = 50;
 
         private DispatcherTimer Timer; // set line numbers and code color and ...
         private DispatcherTimer CodeTimer = null; // for format code
@@ -174,8 +175,9 @@ namespace CCodeEditorLib
                     SetLineNumber();
                     CheckScrollBarVisibility();
 
-                    if (!string.IsNullOrEmpty(CodeText))
-                        UndoStack.Push(new UndoRedoCode(CodeText, tbxCode.CaretPosition));
+                    UndoStack.Clear();
+                    RedoStack.Clear();
+                    UndoStack.Push(new UndoRedoCode(CodeText ?? "", tbxCode.CaretPosition));
 
                     Editing = false;
                 }
@@ -199,6 +201,10 @@ namespace CCodeEditorLib
         {
             Editing = true;
             CodeText = "";
+            Lines = new[] { string.Empty };
+
+            if (Timer != null)
+                Timer.Stop();
 
             tbxCode.Document.Blocks.Clear();
             SetLineNumber();
@@ -274,7 +280,7 @@ namespace CCodeEditorLib
                 bool res = syntax.Check("SetValue(10);");
 
                 Timer = new DispatcherTimer();
-                Timer.Interval = new TimeSpan(0, 0, 0, 0, 10);
+                Timer.Interval = TimeSpan.FromMilliseconds(120);
                 Timer.Tick += Timer_Tick;
 
                 ScrollTimer = new DispatcherTimer();
@@ -624,6 +630,10 @@ namespace CCodeEditorLib
             Editing = true;
             tbxCode.BeginInit();
 
+            // Keep the line cache in sync once per debounced update. Splitting the
+            // complete document in TextChanged made every keystroke unnecessarily costly.
+            Lines = (CodeText ?? string.Empty).Split(NewLineTypes, StringSplitOptions.None);
+
             if (TextCheckingEnable)
                 TextChecking();
 
@@ -651,8 +661,7 @@ namespace CCodeEditorLib
                 }
             }
 
-            if (MultiLineDec)
-                CheckScrollBarVisibility();
+            CheckScrollBarVisibility();
 
             TextCheckingEnable = true;
             SetLineNumberEnable = true;
@@ -904,25 +913,26 @@ namespace CCodeEditorLib
             if (!Editing)
             {
                 CodeText = new TextRange(tbxCode.Document.ContentStart, tbxCode.Document.ContentEnd).Text;
-
+                System.Diagnostics.Debug.WriteLine("TEXT CHANGED: CodeText length=" + CodeText.Length +
+            " quotes=" + CodeText.Count(c => c == '"') +
+            " text=[" + CodeText.Replace("\r", "\\r").Replace("\n", "\\n") + "]");
                 if (MultiLineSelector)
                     if (InsertToMultipleLine())
                         return;
 
-                if (!MultiLineDec)
-                    CheckScrollBarVisibility();
-
+                // Expensive layout measurements are deferred to the debounced timer.
+                // A new edit after Undo starts a new history branch.
+                RedoStack.Clear();
                 // StartChecking
                 UndoAction = false;
 
-                //UpdateLines();
-                Lines = CodeText.Split(NewLineTypes, StringSplitOptions.None);
+                // Lines are refreshed in CheckAndFormat after the debounce interval.
 
                 //if (Lines != null && InputKey != Key.Back && string.IsNullOrEmpty(Lines[Lines.Length - 1]))
                 //    Array.Resize(ref Lines, Lines.Length - 1);
 
                 if (!string.IsNullOrEmpty(CodeText))
-                    UndoStack.Push(new UndoRedoCode(CodeText, tbxCode.CaretPosition));
+                    PushUndoSnapshot(CodeText);
 
                 Timer.Stop();
 
@@ -940,26 +950,53 @@ namespace CCodeEditorLib
 
         private void CheckScrollBarVisibility()
         {
-            if (IsLoaded)
+            if (!IsLoaded)
+                return;
+
+            string text = CodeText ?? string.Empty;
+            if (text.Length == 0)
             {
-                if (CodeText != null)
-                {
-                    FormattedText ft = new FormattedText(CodeText, System.Globalization.CultureInfo.CurrentCulture, FlowDirection.LeftToRight, Typeface, tbxCode.FontSize, Brushes.Black);
-                    tbxCode.Document.PageWidth = ft.Width + 12;
-                    tbxCode.HorizontalScrollBarVisibility = (tbxCode.ActualWidth < tbxCode.Document.PageWidth) ? ScrollBarVisibility.Visible : ScrollBarVisibility.Hidden;
-                }
-                else
-                {
-                    double w = this.ActualWidth - 20;
+                double availableWidth = this.ActualWidth - 20;
+                tbxCode.Document.PageWidth = availableWidth > 0 ? availableWidth : 100;
+                tbxCode.HorizontalScrollBarVisibility = ScrollBarVisibility.Hidden;
+                return;
+            }
 
-                    if (w > 0)
-                        tbxCode.Document.PageWidth = w;
-                    else
-                        tbxCode.Document.PageWidth = 100;
-
-                    tbxCode.HorizontalScrollBarVisibility = ScrollBarVisibility.Hidden;
+            // FormattedText over the whole multi-line document is expensive. Only
+            // measure the longest logical line; this is the width that matters for
+            // horizontal scrolling in a non-wrapping code editor.
+            int longestStart = 0;
+            int longestLength = 0;
+            int lineStart = 0;
+            for (int i = 0; i <= text.Length; i++)
+            {
+                if (i == text.Length || text[i] == '\r' || text[i] == '\n')
+                {
+                    int length = i - lineStart;
+                    if (length > longestLength)
+                    {
+                        longestLength = length;
+                        longestStart = lineStart;
+                    }
+                    if (i < text.Length && text[i] == '\r' && i + 1 < text.Length && text[i + 1] == '\n')
+                        i++;
+                    lineStart = i + 1;
                 }
             }
+
+            string longestLine = longestLength > 0 ? text.Substring(longestStart, longestLength) : string.Empty;
+            FormattedText formatted = new FormattedText(
+                longestLine,
+                System.Globalization.CultureInfo.CurrentCulture,
+                FlowDirection.LeftToRight,
+                Typeface,
+                tbxCode.FontSize,
+                Brushes.Black);
+
+            tbxCode.Document.PageWidth = Math.Max(this.ActualWidth - 20, formatted.Width + 12);
+            tbxCode.HorizontalScrollBarVisibility = (tbxCode.ActualWidth < tbxCode.Document.PageWidth)
+                ? ScrollBarVisibility.Visible
+                : ScrollBarVisibility.Hidden;
         }
 
         private TextPointer FindBeginOfWord()
@@ -978,14 +1015,14 @@ namespace CCodeEditorLib
                 // if the character at the location CaretPosition-LeftOffset is a letter, we move more to the left
                 if (InputCodeType == EditorCodeType.XML)
                 {
-                    if (Char.IsLetter(stringBeforeCaret[i]) || stringBeforeCaret[i] == '<' || stringBeforeCaret[i] == '/')
+                    if (Char.IsLetterOrDigit(stringBeforeCaret[i]) || stringBeforeCaret[i] == '_' || stringBeforeCaret[i] == '<' || stringBeforeCaret[i] == '/' || stringBeforeCaret[i] == '-')
                         countToMoveLeft++;
                     else
                         break; // otherwise we have found the beginning of the word
                 }
                 else
                 {
-                    if (Char.IsLetter(stringBeforeCaret[i]) || Char.IsDigit(stringBeforeCaret[i]))
+                    if (Char.IsLetterOrDigit(stringBeforeCaret[i]) || stringBeforeCaret[i] == '_')
                         countToMoveLeft++;
                     else
                         break; // otherwise we have found the beginning of the word
@@ -1020,7 +1057,7 @@ namespace CCodeEditorLib
             for (Int32 i = 0; i < stringAfterCaret.Length; ++i)
             {
                 // if the character at the location CaretPosition+RightOffset is a letter, we move more to the right
-                if (Char.IsLetter(stringAfterCaret[i]) || Char.IsDigit(stringAfterCaret[i]))
+                if (Char.IsLetterOrDigit(stringAfterCaret[i]) || stringAfterCaret[i] == '_')
                     countToMoveRight++;
                 else
                     break; // otherwise we have found the end of the word
@@ -1312,7 +1349,6 @@ namespace CCodeEditorLib
                 int k = 0;
                 bool collect_string = false;
                 bool collect_comment_slash = false;
-                Lines[i] = Lines[i].Replace("\t", String.Empty);
 
                 for (int j = 0; j < Lines[i].Length; j++)
                 {
@@ -1372,7 +1408,11 @@ namespace CCodeEditorLib
                         if (nj == Lines[i].Length)
                         {
                             if (collect_string)
-                                paragraph.Inlines.Add(new Run(new string(word, 0, k)) { Foreground = StringColor });
+                            {
+                                // آخرین کاراکتر خط داخل string است. فقط بخش باقی‌مانده را اضافه کن.
+                                if (k > 0)
+                                    paragraph.Inlines.Add(new Run(new string(word, 0, k)) { Foreground = StringColor });
+                            }
                             else if (collect_comment_slash)
                                 paragraph.Inlines.Add(new Run(new string(word, 0, k)) { Foreground = Brushes.LightGreen });
                             else if (collect_comment_star)
@@ -1414,17 +1454,12 @@ namespace CCodeEditorLib
                         }
                         else if (c == '"')
                         {
-                            // check string
                             if (!collect_string)
                             {
                                 collect_string = true;
-
-                                CheckKeywordInLine(false, c, new string(word, 0, k), paragraph);
-                                word[0] = '"';
-                                k = 1;
-
-                                if (nj == Lines[i].Length)
-                                    paragraph.Inlines.Add(new Run(new string(word, 0, k)) { Foreground = StringColor });
+                                // Run("\"") را جداگانه اضافه کن
+                                paragraph.Inlines.Add(new Run("\"") { Foreground = StringColor });
+                                k = 0;
                             }
                             else
                             {
@@ -1618,7 +1653,6 @@ namespace CCodeEditorLib
                 bool collect_string = false;
                 bool collect_comment_slash = false;
                 char[] word = new char[1024];
-                Lines[i] = Lines[i].Replace("\t", String.Empty);
                 var chars = Lines[i].ToCharArray();
 
                 for (int j = 0; j < chars.Length; j++)
@@ -1972,6 +2006,117 @@ namespace CCodeEditorLib
             ExitMultiLineSelector();
         }
 
+        /// <summary>
+        /// Inserts a new paragraph and carries the current line indentation forward,
+        /// similar to Visual Studio. Pressing Enter after an opening brace adds one
+        /// indentation level. When the caret is between an opening and closing brace,
+        /// an indented blank line is created and the closing brace stays on its own line.
+        /// </summary>
+        private void InsertIndentedNewLine()
+        {
+            string currentLine = TextUtils.GetLineText(tbxCode) ?? string.Empty;
+            string beforeCaret = TextUtils.GetCurrentLine(tbxCode) ?? string.Empty;
+            string indent = GetLeadingWhitespace(currentLine);
+            string indentUnit = GetIndentUnit(indent);
+            string trimmedBefore = beforeCaret.TrimEnd();
+            TextPointer lineEnd = TextUtils.GetEndOfCurrentLine(tbxCode.CaretPosition);
+            string afterCaret = lineEnd == null
+                ? string.Empty
+                : new TextRange(tbxCode.CaretPosition, lineEnd).Text;
+
+            bool betweenBraces = tbxCode.Selection.IsEmpty &&
+                trimmedBefore.EndsWith("{", StringComparison.Ordinal) &&
+                afterCaret.TrimStart().StartsWith("}", StringComparison.Ordinal);
+
+            string newIndent = indent;
+            if (trimmedBefore.EndsWith("{", StringComparison.Ordinal))
+                newIndent += indentUnit;
+
+            // The command performs the same paragraph split as a normal RichTextBox Enter.
+            EditingCommands.EnterParagraphBreak.Execute(null, tbxCode);
+
+            if (betweenBraces)
+            {
+                // Split once more after inserting the inner indentation. The existing
+                // closing brace moves to the following paragraph at the original indent.
+                tbxCode.CaretPosition.InsertTextInRun(newIndent);
+                EditingCommands.EnterParagraphBreak.Execute(null, tbxCode);
+
+                // Restore the original indentation on the closing-brace line.
+                if (!string.IsNullOrEmpty(indent))
+                    tbxCode.CaretPosition.InsertTextInRun(indent);
+
+                TextPointer middleLine = tbxCode.CaretPosition.GetLineStartPosition(-1);
+                if (middleLine != null)
+                {
+                    TextPointer target = middleLine.GetPositionAtOffset(newIndent.Length, LogicalDirection.Forward);
+                    if (target != null)
+                        tbxCode.CaretPosition = target;
+                }
+            }
+            else if (!string.IsNullOrEmpty(newIndent))
+            {
+                tbxCode.CaretPosition.InsertTextInRun(newIndent);
+            }
+        }
+
+        private static string GetLeadingWhitespace(string line)
+        {
+            if (string.IsNullOrEmpty(line))
+                return string.Empty;
+
+            int length = 0;
+            while (length < line.Length && (line[length] == ' ' || line[length] == '\t'))
+                length++;
+
+            return line.Substring(0, length);
+        }
+
+        private static string GetIndentUnit(string currentIndent)
+        {
+            // Respect tabs when the surrounding code already uses tabs. For spaces,
+            // use four spaces as the default C/C++/C#/shader indentation width.
+            return currentIndent != null && currentIndent.IndexOf('\t') >= 0 ? "\t" : "    ";
+        }
+
+        private void TbxCode_PreviewTextInput(object sender, TextCompositionEventArgs e)
+        {
+            // Do not insert a duplicate closing quote when the caret is already
+            // immediately before one. We intentionally do not auto-create pairs:
+            // the programmer decides when to type the closing quote.
+            if (tbxCode.Selection.IsEmpty && (e.Text == "\"" || e.Text == "'"))
+            {
+                char nextCharacter = GetNextDocumentCharacter(tbxCode.CaretPosition);
+                if (nextCharacter == e.Text[0])
+                {
+                    TextPointer afterQuote = tbxCode.CaretPosition.GetNextInsertionPosition(LogicalDirection.Forward);
+                    if (afterQuote != null)
+                        tbxCode.CaretPosition = afterQuote;
+                    e.Handled = true;
+                }
+            }
+        }
+
+        private static char GetNextDocumentCharacter(TextPointer position)
+        {
+            TextPointer probe = position;
+            while (probe != null)
+            {
+                TextPointerContext context = probe.GetPointerContext(LogicalDirection.Forward);
+                if (context == TextPointerContext.Text)
+                {
+                    string run = probe.GetTextInRun(LogicalDirection.Forward);
+                    if (!string.IsNullOrEmpty(run))
+                        return run[0];
+                }
+                else if (context == TextPointerContext.ElementEnd && probe.Parent is Paragraph)
+                    return '\n';
+
+                probe = probe.GetNextContextPosition(LogicalDirection.Forward);
+            }
+            return '\0';
+        }
+
         private void tbxCode_PreviewKeyDown(object sender, KeyEventArgs e)
         {
             InputKey = e.Key;
@@ -2011,10 +2156,22 @@ namespace CCodeEditorLib
                 if (e.Key == Key.K)
                 {
                     Format();
-                    UndoStack.Push(new UndoRedoCode(CodeText, tbxCode.CaretPosition));
+                    PushUndoSnapshot(CodeText);
                 }
                 else if (e.Key == Key.Enter)
-                    TextUtils.InsertEmptyLine(tbxCode);
+                {
+                    // خط جاری را بگیر
+                    TextPointer lineStart = tbxCode.CaretPosition.GetLineStartPosition(0);
+                    if (lineStart != null)
+                    {
+                        // یک خط خالی قبل از خط جاری اضافه کن
+                        lineStart.InsertLineBreak();
+
+                        // lineStart حالا بعد از \r\n است. caret را روی همان بگذار.
+                        tbxCode.CaretPosition = lineStart;
+                    }
+                    e.Handled = true;
+                }
                 else if (e.Key == Key.D)
                     TextUtils.CopyCurrentLine(tbxCode);
                 else if (e.Key == Key.Z)
@@ -2122,11 +2279,15 @@ namespace CCodeEditorLib
                 {
                     e.Handled = SelectSuggestion();
                     TextCheckingEnable = false;
-                    //FormatImmediately = true;
 
                     if (!e.Handled)
                     {
-                        StartFormatCode = true;
+                        // Use the RichTextBox paragraph-break command, then apply editor-style
+                        // indentation. This keeps Enter immediate and avoids FormatCode(),
+                        // which scans and rebuilds the complete document.
+                        InsertIndentedNewLine();
+                        e.Handled = true;
+                        StartFormatCode = false;
                         FunctionClosed?.Invoke();
                         ExitMultiLineSelector();
                     }
@@ -2269,240 +2430,223 @@ namespace CCodeEditorLib
         {
             try
             {
-                //string curline = TextUtils.GetCurrentLine(tbxCode) + inputchar;
-                string curline = TextUtils.GetTextFromCaretToStartOfLine(tbxCode.CaretPosition) + inputchar;
+                // PreviewKeyDown runs before WPF inserts the character. Build the
+                // exact text that will exist immediately after this key operation.
+                string prefix = TextUtils.GetTextFromCaretToStartOfLine(tbxCode.CaretPosition) ?? string.Empty;
+                if (backspace && prefix.Length > 0)
+                    prefix = prefix.Substring(0, prefix.Length - 1);
+                else if (!string.IsNullOrEmpty(inputchar))
+                    prefix += inputchar;
 
-                if (string.IsNullOrEmpty(curline))
+                if (IsInsideLiteralOrComment(prefix))
+                {
+                    popSuggestion.IsOpen = false;
                     return;
-
-                //string[] splt = curline.Split('(');
-                //curline = splt[splt.Length - 1];
-                //string[] sections = curline.TrimStart(')').TrimStart('.').Split('.');
-
-                //bool first = false;
-                //Stack<string> spart = new Stack<string>();
-                List<string> newpart = new List<string>();
-                List<string> part = curline.Split(JoinDelimiters).ToList();
-
-                //for (int i = part.Count - 1; i >= 0; i--)
-                //{
-                //    if (string.IsNullOrEmpty(part[i]))
-                //    {
-                //        if (first)
-                //            break;
-                //        else
-                //            continue;
-                //    }
-
-                //    first = true;
-                //    spart.Push(part[i]);
-                //}
-
-                //int spc = spart.Count;
-
-                //for (int i = 0; i < spc; i++)
-                //    newpart.Add(spart.Pop());
-
-                for (int i = 0; i < part.Count; i++)
-                {
-                    if (DifferentDelimiters.Any(p => p.ToString() == part[i]))
-                        newpart.Clear();
-                    else if (!string.IsNullOrEmpty(part[i]))
-                        newpart.Add(part[i]);
                 }
 
-                // find suggestion after .
-                if (newpart.Count > 0)
+                FilterWord = GetTrailingIdentifier(prefix);
+                List<string> context = GetSuggestionContext(prefix);
+
+                // The callback receives only the active expression/member chain.
+                // Commas, semicolons and parentheses start a new expression, so
+                // tokens from previous arguments / for-loop clauses cannot leak in.
+                SubSuggestions = null;
+                if (UpdateSubSuggestionList != null && context.Count > 0)
                 {
-                    List<string> lpart = new List<string>();
-
-                    foreach (var item in newpart)
+                    UpdateSubSuggestionList.Invoke(context);
+                    if (SubSuggestions != null && SubSuggestions.Count > 0)
                     {
-                        lpart.AddRange(item.Split(DifferentDelimiters).ToList());
-                    }
-
-                    if (lpart.Count == 0)
-                        return;
-
-                    if (UpdateSubSuggestionList != null)
-                    {
-                        //CurrentSuggestion = FilterFromFunction(sections[sections.Length - 1], sections[sections.Length - 2]);
-
-                        // get list of new keywords
-                        UpdateSubSuggestionList.Invoke(lpart);// CurrentSuggestion, null);
-
-                        if (SubSuggestions != null && SubSuggestions.Count > 0)
-                        {
-                            // update new keyword list
-                            lstKeyword.Items.Filter = null;
-                            lstKeyword.ItemsSource = null;
-                            CurrentKeyList = SubSuggestions;
-                            lstKeyword.ItemsSource = CurrentKeyList;
-                        }
-                        else
-                            ResetFilterSuggestions();
-                    }
-                    else
-                        ResetFilterSuggestions();
-
-                    // after '(' must check for if ()
-                    part = newpart[newpart.Count - 1].Split(DifferentDelimiters).ToList();
-
-                    // without (
-                    if (part.Count == 1)
-                    {
-                        if (inputchar != null)
-                        {
-                            if (!CodeDelimiters.Any(p => p == inputchar[0]))
-                                FilterWord = part[0].Trim();
-                            else
-                                FilterWord = null;
-                        }
-                        else
-                            FilterWord = part[0].Trim();
-                    }
-                    else if (part.Count > 1)
-                    {
-                        //ResetFilterSuggestions();
-
-                        if (inputchar != null)
-                        {
-                            if (!CodeDelimiters.Any(p => p == inputchar[0]))
-                                FilterWord = part[part.Count - 1].Trim();
-                            else
-                                FilterWord = null;
-                        }
-                        else
-                            FilterWord = part[part.Count - 1].Trim();
-                    }
-                    else
-                        ResetFilterSuggestions();
-                }
-                else
-                {
-                    part = curline.Split(DifferentDelimiters).ToList();
-
-                    // without (
-                    if (part.Count == 1)
-                    {
-                        if (inputchar != null)
-                        {
-                            if (!CodeDelimiters.Any(p => p == inputchar[0]))
-                                FilterWord = part[0].Trim();
-                            else
-                                FilterWord = null;
-                        }
-                        else
-                            FilterWord = part[0].Trim();
-                    }
-                    else if (part.Count > 1)
-                    {
-                        ResetFilterSuggestions();
-
-                        if (inputchar != null)
-                        {
-                            if (!CodeDelimiters.Any(p => p == inputchar[0]))
-                                FilterWord = part[part.Count - 1].Trim();
-                            else
-                                FilterWord = null;
-                        }
-                        else
-                            FilterWord = part[part.Count - 1].Trim();
-                    }
-                    else
-                    {
-                        ResetFilterSuggestions();
-                        FilterWord = curline.Trim();
-                    }
-                }
-
-                //FilterWord = tbxCode.CaretPosition.GetTextInRun(LogicalDirection.Backward).Trim().ToLower() + inputchar;
-                //FilterWord = FilterWord.TrimStart('.');
-
-                if (backspace)
-                {
-                    if (string.IsNullOrEmpty(FilterWord))
-                        popSuggestion.IsOpen = false;
-                    else
-                        FilterWord = FilterWord.Remove(FilterWord.Length - 1);
-                }
-
-                //if (!IsXML)
-                //else
-                if (lstKeyword.Items != null && lstKeyword.Items.Count > 0)
-                {
-                    //lstKeyword.Items.Filter = r =>
-                    //{
-                    //    if (!string.IsNullOrEmpty((r as Keyword).Key))
-                    //        return (r as Keyword).Key.ToLower().StartsWith(FilterWord);
-
-                    //    return false;
-                    //};
-
-                    //if (lstKeyword.Items.Count == 0)
-                    //{
-                    //    lstKeyword.Items.Filter = r =>
-                    //    {
-                    //        if (!string.IsNullOrEmpty((r as Keyword).Key))
-                    //            return (r as Keyword).Key.ToLower().Contains(FilterWord);
-
-                    //        return false;
-                    //    };
-                    //}
-
-                    // check with filter or without
-                    if (!string.IsNullOrEmpty(FilterWord))
-                    {
+                        CurrentKeyList = SubSuggestions.Where(p => p != null && p.Visible).ToList();
                         lstKeyword.ItemsSource = null;
-                        lstKeyword.ItemsSource = TextUtils.FilterWithPriority(CurrentKeyList, FilterWord);
+                        lstKeyword.ItemsSource = CurrentKeyList;
                     }
+                    else
+                        ResetFilterSuggestions();
                 }
                 else
-                {
-                    //lstKeyword.Items.Filter = null;
                     ResetFilterSuggestions();
+
+                if (string.IsNullOrEmpty(FilterWord))
+                {
+                    // A dot starts member completion. Keep the object/class context,
+                    // but do not filter the member list by an empty string.
+                    if (context.Count == 0 && !popSuggestion.IsOpen && inputchar != ".")
+                        return;
+                    lstKeyword.ItemsSource = CurrentKeyList;
+                }
+                else if (CurrentKeyList != null)
+                {
+                    lstKeyword.ItemsSource = TextUtils.FilterWithPriority(CurrentKeyList, FilterWord);
                 }
 
-                if (lstKeyword.Items.Count > 0)
+                if (lstKeyword.Items.Count == 0)
                 {
-                    int idx = -1;
-                    lstKeyword.SelectedIndex = -1;
+                    popSuggestion.IsOpen = false;
+                    return;
+                }
 
-                    foreach (Keyword item in lstKeyword.Items)
+                int selected = -1;
+                for (int i = 0; i < lstKeyword.Items.Count; i++)
+                {
+                    Keyword item = lstKeyword.Items[i] as Keyword;
+                    if (item != null && string.Equals(item.Key, FilterWord, StringComparison.Ordinal))
                     {
-                        idx++;
-
-                        if (item.Key == FilterWord)
+                        selected = i;
+                        break;
+                    }
+                }
+                if (selected < 0 && !string.IsNullOrEmpty(FilterWord))
+                {
+                    for (int i = 0; i < lstKeyword.Items.Count; i++)
+                    {
+                        Keyword item = lstKeyword.Items[i] as Keyword;
+                        if (item != null && item.Key != null && item.Key.StartsWith(FilterWord, StringComparison.OrdinalIgnoreCase))
                         {
-                            lstKeyword.SelectedIndex = idx;
+                            selected = i;
                             break;
                         }
                     }
-
-                    if (lstKeyword.SelectedIndex == -1)
-                    {
-                        idx = -1;
-
-                        foreach (Keyword item in lstKeyword.Items)
-                        {
-                            idx++;
-
-                            if (item.Key.StartsWith(FilterWord))
-                            {
-                                lstKeyword.SelectedIndex = idx;
-                                break;
-                            }
-                        }
-                    }
-
-                    if (lstKeyword.SelectedIndex == -1)
-                        lstKeyword.SelectedIndex = 0;
                 }
-                else
-                    // filtered list is empty
-                    popSuggestion.IsOpen = false;
+                lstKeyword.SelectedIndex = selected >= 0 ? selected : 0;
             }
-            catch { }
+            catch (Exception ex)
+            {
+                // Keep typing functional even if a consumer callback fails.
+                Debug.WriteLine("Suggestion update failed: " + ex);
+                popSuggestion.IsOpen = false;
+            }
+        }
+
+        private static string GetTrailingIdentifier(string text)
+        {
+            if (string.IsNullOrEmpty(text))
+                return string.Empty;
+
+            int i = text.Length - 1;
+            while (i >= 0 && (Char.IsLetterOrDigit(text[i]) || text[i] == '_'))
+                i--;
+            return text.Substring(i + 1);
+        }
+
+        private static bool IsInsideLiteralOrComment(string text)
+        {
+            bool inString = false;
+            char delimiter = '\0';
+            bool escaped = false;
+            bool inBlockComment = false;
+
+            for (int i = 0; i < text.Length; i++)
+            {
+                char c = text[i];
+                char next = i + 1 < text.Length ? text[i + 1] : '\0';
+                if (inBlockComment)
+                {
+                    if (c == '*' && next == '/') { inBlockComment = false; i++; }
+                    continue;
+                }
+                if (inString)
+                {
+                    if (escaped) escaped = false;
+                    else if (c == '\\') escaped = true;
+                    else if (c == delimiter) inString = false;
+                    continue;
+                }
+                if (c == '/' && next == '/') return true;
+                if (c == '/' && next == '*') { inBlockComment = true; i++; continue; }
+                if (c == '"' || c == '\'') { inString = true; delimiter = c; }
+            }
+            return inString || inBlockComment;
+        }
+
+        private static List<string> GetSuggestionContext(string text)
+        {
+            List<string> result = new List<string>();
+            if (string.IsNullOrEmpty(text))
+                return result;
+
+            // از انتها به ابتدا حرکت می‌کنیم و بخش‌های جدا شده با '.' را جمع می‌کنیم.
+            // پرانتزها را در یک بخش نگه می‌داریم: "GetPosition().GetX" → ["GetPosition()", "GetX"].
+            // اگر به یک کاراکتر غیرمجاز (مثل '=', ';', '{') رسیدیم، متوقف می‌شویم.
+
+            int end = text.Length;
+            int start = -1;
+
+            // ابتدا آخرین شناسه را جدا کن
+            int i = text.Length - 1;
+            while (i >= 0 && (Char.IsLetterOrDigit(text[i]) || text[i] == '_'))
+                i--;
+
+            if (i < text.Length - 1)
+            {
+                result.Insert(0, text.Substring(i + 1, text.Length - i - 1));
+                end = i + 1;
+            }
+            else if (i >= 0 && text[i] == '.')
+            {
+                // متن به '.' ختم می‌شود — یک بخش خالی برای "در حال تایپ" اضافه کن
+                // تا ResolveExpressionType بداند آخرین بخش کامل است.
+                result.Insert(0, "");
+                end = i;
+            }
+            else
+            {
+                // هیچ شناسه‌ای در انتها نیست
+                end = text.Length;
+            }
+
+            // بخش‌های قبلی را با '.' جدا کن
+            while (end > 0)
+            {
+                // پیدا کردن آخرین '.' قبل از end، در حالی که پرانتزها را در نظر می‌گیریم
+                int dot = -1;
+                int depth = 0;
+                for (int j = end - 1; j >= 0; j--)
+                {
+                    char c = text[j];
+                    if (c == ')') depth++;
+                    else if (c == '(') depth--;
+                    else if (depth == 0 && c == '.')
+                    {
+                        dot = j;
+                        break;
+                    }
+                    else if (depth == 0 && (c == '=' || c == ';' || c == '{' || c == '}' || c == '?' || c == ':' ||
+                             c == '+' || c == '-' || c == '*' || c == '/' || c == '%' || c == '!' || c == ',' ||
+                             c == '&' || c == '|' || c == '<' || c == '>'))
+                    {
+                        // یک کاراکتر غیرمجاز پیدا شد — متوقف شو
+                        return result;
+                    }
+                }
+
+                if (dot < 0)
+                    break;
+
+                // استخراج بین dot و end
+                int segStart = dot + 1;
+                while (segStart < end && Char.IsWhiteSpace(text[segStart]))
+                    segStart++;
+
+                string seg = text.Substring(segStart, end - segStart).Trim();
+                if (!string.IsNullOrEmpty(seg))
+                    result.Insert(0, seg);
+
+                end = dot;
+            }
+
+            // بخش اول (قبل از اولین dot)
+            if (end > 0)
+            {
+                int segStart = 0;
+                while (segStart < end && Char.IsWhiteSpace(text[segStart]))
+                    segStart++;
+
+                string seg = text.Substring(segStart, end - segStart).Trim();
+                if (!string.IsNullOrEmpty(seg))
+                    result.Insert(0, seg);
+            }
+
+            return result;
         }
 
         private void ResetFilterSuggestions()
@@ -2515,49 +2659,102 @@ namespace CCodeEditorLib
 
         private bool SelectSuggestion()
         {
-            if (popSuggestion.IsOpen)
-            {
-                Keyword keyword = lstKeyword.SelectedItem as Keyword;
+            if (!popSuggestion.IsOpen)
+                return false;
 
-                if (keyword != null && keyword.Key != FilterWord)
+            Keyword keyword = lstKeyword.SelectedItem as Keyword;
+            if (keyword != null)
+            {
+                TextPointer replaceStart;
+                TextPointer replaceEnd;
+                if (!tbxCode.Selection.IsEmpty)
+                {
+                    replaceStart = tbxCode.Selection.Start;
+                    replaceEnd = tbxCode.Selection.End;
+                }
+                else
                 {
                     FindBeginOfWord();
                     FindEndOfWord();
-                    TextRange textRange = new TextRange(StartWord, EndWord);
-                    textRange.Text = "";
-
-                    tbxCode.CaretPosition = tbxCode.CaretPosition.GetPositionAtOffset(0, LogicalDirection.Forward);
-
-                    string sugg = "";
-                    string prec = TextUtils.GetPreCharacter(tbxCode)?.Trim();
-
-                    if (!string.IsNullOrEmpty(prec) && prec != "." && prec != "(")
-                        sugg = " ";
-
-                    sugg += keyword.ReplaceKey == null ? keyword.Key : keyword.ReplaceKey;
-
-                    if (keyword.InsertAfter != null)
-                        sugg += keyword.InsertAfter;
-
-                    tbxCode.CaretPosition.InsertTextInRun(sugg);
-
-                    for (int i = 0; i < keyword.ReturnBackward; i++)
-                        tbxCode.CaretPosition = tbxCode.CaretPosition.GetNextInsertionPosition(LogicalDirection.Backward);
-
-                    if (keyword.Type == KeywordType.Method)
-                        FunctionOpened?.Invoke(tbxCode.CaretPosition.GetCharacterRect(LogicalDirection.Forward), TextUtils.GetCurrentLine(tbxCode));
+                    replaceStart = StartWord;
+                    replaceEnd = EndWord;
                 }
 
-                popSuggestion.IsOpen = false;
-                return true;
+                string replacement = keyword.ReplaceKey == null ? keyword.Key : keyword.ReplaceKey;
+                if (replacement == null)
+                    replacement = string.Empty;
+                if (keyword.InsertAfter != null)
+                    replacement += keyword.InsertAfter;
+
+                // Remove only the token/selection being completed, then decide
+                // spacing from the character before that range (not the partial
+                // identifier immediately before the caret).
+                TextRange target = new TextRange(replaceStart, replaceEnd);
+                target.Text = string.Empty;
+                tbxCode.CaretPosition = replaceStart;
+
+                string previous = TextUtils.GetPreCharacter(tbxCode);
+                if (!string.IsNullOrEmpty(previous) && previous.Trim().Length > 0 && previous.Trim() != "." && previous.Trim() != "(")
+                    replacement = " " + replacement;
+
+                TextRange insertRange = new TextRange(replaceStart, replaceStart);
+                insertRange.Text = replacement;
+                tbxCode.CaretPosition = insertRange.End;
+                tbxCode.Selection.Select(tbxCode.CaretPosition, tbxCode.CaretPosition);
+                tbxCode.Focus();
+
+                if (keyword.ReturnBackward > 0)
+                {
+                    for (int i = 0; i < keyword.ReturnBackward; i++)
+                    {
+                        TextPointer previousPosition = tbxCode.CaretPosition.GetNextInsertionPosition(LogicalDirection.Backward);
+                        if (previousPosition == null) break;
+                        tbxCode.CaretPosition = previousPosition;
+                    }
+                }
+
+                if (keyword.Type == KeywordType.Method)
+                    FunctionOpened?.Invoke(tbxCode.CaretPosition.GetCharacterRect(LogicalDirection.Forward), TextUtils.GetCurrentLine(tbxCode));
+
+                // Color the inserted keyword immediately instead of waiting for the
+                // debounce timer. This uses the existing language highlighter.
+                Timer.Stop();
+                CodeText = new TextRange(tbxCode.Document.ContentStart, tbxCode.Document.ContentEnd).Text;
+                Lines = (CodeText ?? string.Empty).Split(NewLineTypes, StringSplitOptions.None);
+                if (InputCodeType == EditorCodeType.XML)
+                    CheckXMLKeyword();
+                else
+                    CheckCodeKeyword();
+                SetLineNumber();
+                UpdateLineHighlight();
+                TextCheckingEnable = true;
+                SetLineNumberEnable = true;
             }
 
-            return false;
+            popSuggestion.IsOpen = false;
+            ResetFilterSuggestions();
+            tbxCode.Focus();
+            return true;
         }
 
-        private void GriKeyItem_MouseDown(object sender, MouseButtonEventArgs e)
+        private void GriKeyItem_MouseUp(object sender, MouseButtonEventArgs e)
         {
             SelectSuggestion();
+        }
+
+        private void PushUndoSnapshot(string code)
+        {
+            UndoStack.Push(new UndoRedoCode(code ?? string.Empty, tbxCode.CaretPosition));
+
+            // A snapshot per keystroke is useful for the existing undo model, but
+            // an unbounded stack retains every historical copy of the whole file.
+            if (UndoStack.Count > MAX_UNDO_SNAPSHOTS)
+            {
+                UndoRedoCode[] newest = UndoStack.Take(MAX_UNDO_SNAPSHOTS).ToArray();
+                UndoStack.Clear();
+                for (int i = newest.Length - 1; i >= 0; i--)
+                    UndoStack.Push(newest[i]);
+            }
         }
 
         public void Undo()
@@ -3120,7 +3317,10 @@ namespace CCodeEditorLib
             {
                 File.WriteAllText(fullpath, Text);
             }
-            catch { }
+            catch (Exception ex)
+            {
+                Error = ex.Message;
+            }
         }
 
         public void Open(string fullpath)
@@ -3129,7 +3329,7 @@ namespace CCodeEditorLib
             {
                 if (File.Exists(fullpath))
                 {
-                    if (System.IO.Path.GetExtension(fullpath).ToLower() == "xml")
+                    if (string.Equals(System.IO.Path.GetExtension(fullpath), ".xml", StringComparison.OrdinalIgnoreCase))
                         InputCodeType = EditorCodeType.XML;
                     else
                         InputCodeType = EditorCodeType.CODA;
@@ -3138,7 +3338,10 @@ namespace CCodeEditorLib
                     TextChanged?.Invoke(null, null);
                 }
             }
-            catch { }
+            catch (Exception ex)
+            {
+                Error = ex.Message;
+            }
         }
 
         private void BtnClearError_Click(object sender, RoutedEventArgs e)
@@ -3159,10 +3362,11 @@ namespace CCodeEditorLib
                 if (!CaseSensitive)
                     op |= RegexOptions.IgnoreCase;
 
+                string escapedWord = Regex.Escape(FindWord);
                 if (SingleWord)
-                    pattern = @"\b" + FindWord + @"\b";
+                    pattern = @"\b" + escapedWord + @"\b";
                 else
-                    pattern = FindWord;
+                    pattern = escapedWord;
 
                 while (pointer != null)
                 {
